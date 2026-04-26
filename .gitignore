@@ -1,0 +1,17 @@
+# Qt 编译生成的 build 文件夹
+build/
+
+# Qt 生成的临时文件夹
+.moc/
+.obj/
+.pch/
+.rcc/
+.uic/
+
+# Qt Creator 项目配置文件（个人专属，不用提交）
+*.user
+*.user.*
+.qtcreator/
+
+# CMake 临时文件
+CMakeLists.txt.user*
