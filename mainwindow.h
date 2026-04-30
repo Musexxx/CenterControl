@@ -22,6 +22,7 @@
 #include <QJsonArray>
 #include "websocketserver.h"
 #include <QDockWidget>
+#include <QFileSystemWatcher>
 #include <QStatusBar>
 #include "autouploadmanager.h"
 #include "workordercoordinator.h"
@@ -73,9 +74,12 @@ private:
     int autoUploadBatchInterval;
     int autoUploadTimerInterval;
 
-    // 自动清理配置
-    bool autoCleanupEnabled;
+    // 自动清理配置：EnableAutoCleanup 为 0 关闭；1 仅清理「完成=已上传=总数」；>1 时在启用清理的同时放宽为「完成=已上传」且 完成 > 总数-该值
+    int autoCleanupMode = 0;
     int autoCleanupThreshold;
+    int dailyTablePriority = 1;
+    int workOrderTablePollIntervalMs = 10000;
+    QString workOrderTableFilePath;
 
     void checkAndCreateOrderFolder(const QString &orderNumber);
     int countLogFiles(const QString &orderNumber);
@@ -110,6 +114,7 @@ private:
     QListWidget *m_connectionsListWidget = nullptr;
     QSet<QString> m_uniqueWorkOrders;
     QSet<QString> m_pendingWorkOrders;
+    QSet<QString> m_dailyTableOrders;
 
     void setupWebSocketServer();
     void setupConnectionsDock();
@@ -141,6 +146,10 @@ private:
     AutoUploadManager *autoUploadManager = nullptr;
 
     QTimer *syncTimer = nullptr;
+    QTimer *m_workOrderTablePollTimer = nullptr;
+    QFileSystemWatcher *m_workOrderTableWatcher = nullptr;
+    QDateTime m_workOrderTableLastModifiedUtc;
+    qint64 m_workOrderTableLastSize = -1;
 
     void setupAutoUploadManager();
     void updateUploadStatus(const QString &orderNumber, const QString &ssdCode, bool success);
@@ -148,6 +157,9 @@ private:
     void processExistingFiles(const QString &orderNumber, const QString &orderPath);
 
     void setupSyncTimer();
+    void setupWorkOrderTableMonitor();
+    void reloadWorkOrderTableIfChanged(bool forceReload = false);
+    QSet<QString> parseWorkOrderTableFile(bool *ok = nullptr) const;
     int countAllLogFilesInOrderFolder(const QString &orderNumber, bool includeOverlog = true) const;
     int countCompletedLogFiles(const QString &orderNumber) const;
     void updateWorkOrderCount(const QString &orderNumber);

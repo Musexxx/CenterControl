@@ -413,8 +413,29 @@ QStringList AutoUploadManager::getLogFilesForUpload(const QString& orderNumber)
     // 获取所有.log文件
     QStringList logFiles = dir.entryList(QStringList() << "*.log", QDir::Files);
     
-    // 限制批量大小
-    int count = qMin(logFiles.size(), batchSize);
+    int remainingSlots = batchSize;
+    {
+        QMutexLocker locker(&statusMutex);
+        const int totalCount = workOrderTotalCounts.value(orderNumber, 0);
+        const int uploadedCount = workOrderUploadedCounts.value(orderNumber, 0);
+        remainingSlots = qMax(0, totalCount - uploadedCount);
+    }
+
+    // 仅在“剩余额度不足以覆盖当前待上传文件”时，按时间升序（旧文件优先）裁剪。
+    // 这样被舍弃的是最新文件；正常路径不比较时间戳。
+    if (remainingSlots > 0 && remainingSlots < logFiles.size()) {
+        std::sort(logFiles.begin(), logFiles.end(), [&orderPath](const QString& lhs, const QString& rhs) {
+            const QFileInfo leftInfo(orderPath + "/" + lhs);
+            const QFileInfo rightInfo(orderPath + "/" + rhs);
+            if (leftInfo.lastModified() == rightInfo.lastModified()) {
+                return lhs < rhs;
+            }
+            return leftInfo.lastModified() < rightInfo.lastModified();
+        });
+    }
+
+    // 限制批量大小，并确保不会超过工单总数
+    int count = qMin(logFiles.size(), qMin(batchSize, remainingSlots));
     for (int i = 0; i < count; ++i) {
         result.append(logFiles[i]);
     }
@@ -434,6 +455,22 @@ bool AutoUploadManager::shouldUploadOrder(const QString& orderNumber)
                   .arg(orderNumber)
                   .arg(logFiles.size())
                   .arg(batchSize));
+
+    int totalCount = 0;
+    int uploadedCount = 0;
+    {
+        QMutexLocker locker(&statusMutex);
+        totalCount = workOrderTotalCounts.value(orderNumber, 0);
+        uploadedCount = workOrderUploadedCounts.value(orderNumber, 0);
+    }
+    const int remainingSlots = qMax(0, totalCount - uploadedCount);
+    if (remainingSlots <= 0) {
+        LOG_INFO(QString("工单 %1 剩余可上传数量为0，跳过阈值上传 (已上传: %2, 总数: %3)")
+                     .arg(orderNumber)
+                     .arg(uploadedCount)
+                     .arg(totalCount));
+        return false;
+    }
     
     // 检查是否达到批量上传阈值
     bool shouldUpload = logFiles.size() >= batchSize;
@@ -526,6 +563,16 @@ void AutoUploadManager::setWorkOrderTotalCount(const QString& orderNumber, int t
 {
     QMutexLocker locker(&statusMutex);
     workOrderTotalCounts[orderNumber] = totalCount;
+    const int uploadedCount = workOrderUploadedCounts.value(orderNumber, 0);
+    if (uploadedCount < totalCount
+        && workOrderStatus.value(orderNumber, WorkOrderUploadStatus::Idle) == WorkOrderUploadStatus::Completed) {
+        workOrderStatus[orderNumber] = WorkOrderUploadStatus::Idle;
+        workOrderLastProcessTime[orderNumber] = QDateTime::currentDateTime();
+        LOG_INFO(QString("工单 %1 总数更新后恢复为可处理状态: 已上传=%2, 总数=%3")
+                     .arg(orderNumber)
+                     .arg(uploadedCount)
+                     .arg(totalCount));
+    }
     LOG_DEBUG(QString("设置工单 %1 总数为: %2").arg(orderNumber).arg(totalCount));
 }
 
@@ -600,6 +647,15 @@ bool AutoUploadManager::canProcessWorkOrder(const QString& orderNumber, bool isT
     }
     
     WorkOrderUploadStatus currentStatus = workOrderStatus.value(orderNumber, WorkOrderUploadStatus::Idle);
+    if (currentStatus == WorkOrderUploadStatus::Completed && uploadedCount < totalCount) {
+        currentStatus = WorkOrderUploadStatus::Idle;
+        workOrderStatus[orderNumber] = WorkOrderUploadStatus::Idle;
+        workOrderLastProcessTime[orderNumber] = QDateTime::currentDateTime();
+        LOG_INFO(QString("工单 %1 状态从已完成自动恢复为空闲（已上传: %2, 总数: %3）")
+                     .arg(orderNumber)
+                     .arg(uploadedCount)
+                     .arg(totalCount));
+    }
     QString statusStr;
     switch (currentStatus) {
         case WorkOrderUploadStatus::Idle: statusStr = "空闲"; break;
@@ -636,26 +692,57 @@ void AutoUploadManager::processBatchUpload(const QString& orderNumber, const QSt
     if (logFiles.isEmpty()) {
         return;
     }
+
+    int remainingSlots = 0;
+    {
+        QMutexLocker locker(&statusMutex);
+        const int totalCount = workOrderTotalCounts.value(orderNumber, 0);
+        const int uploadedCount = workOrderUploadedCounts.value(orderNumber, 0);
+        remainingSlots = qMax(0, totalCount - uploadedCount);
+    }
+    if (remainingSlots <= 0) {
+        LOG_INFO(QString("工单 %1 无剩余可上传额度，取消本次上传任务").arg(orderNumber));
+        updateWorkOrderStatus(orderNumber, WorkOrderUploadStatus::Completed);
+        return;
+    }
+
+    QStringList candidateFiles = logFiles;
+    if (remainingSlots < candidateFiles.size()) {
+        const QString orderPath = archivePath + "/" + orderNumber;
+        std::sort(candidateFiles.begin(), candidateFiles.end(), [&orderPath](const QString& lhs, const QString& rhs) {
+            const QFileInfo leftInfo(orderPath + "/" + lhs);
+            const QFileInfo rightInfo(orderPath + "/" + rhs);
+            if (leftInfo.lastModified() == rightInfo.lastModified()) {
+                return lhs < rhs;
+            }
+            return leftInfo.lastModified() < rightInfo.lastModified();
+        });
+    }
+
+    QStringList cappedFiles = candidateFiles.mid(0, remainingSlots);
+    if (cappedFiles.isEmpty()) {
+        return;
+    }
     
     // 检查是否需要分批次处理
-    if (logFiles.size() > batchSize) {
+    if (cappedFiles.size() > batchSize) {
         LOG_INFO(QString("工单 %1 文件数量 %2 超过阈值 %3，将分批次处理")
                      .arg(orderNumber)
-                     .arg(logFiles.size())
+                     .arg(cappedFiles.size())
                      .arg(batchSize));
         
         // 分批处理 - 只添加第一批，后续批次由scheduleNextBatch处理
-        QStringList firstBatch = logFiles.mid(0, batchSize);
+        QStringList firstBatch = cappedFiles.mid(0, batchSize);
         addUploadTask(orderNumber, firstBatch);
         
         // 记录剩余文件数量，用于后续批次处理
         LOG_INFO(QString("工单 %1 第一批 %2 个文件已添加，剩余 %3 个文件等待后续批次")
                      .arg(orderNumber)
                      .arg(firstBatch.size())
-                     .arg(logFiles.size() - firstBatch.size()));
+                     .arg(cappedFiles.size() - firstBatch.size()));
     } else {
         // 直接添加整个批次
-        addUploadTask(orderNumber, logFiles);
+        addUploadTask(orderNumber, cappedFiles);
     }
 }
 

@@ -390,8 +390,11 @@ void MainWindow::performAutoCleanup()
         LOG_INFO(QString("开始自动清理检查 - 当前工单数: %1, 阈值: %2")
                      .arg(workOrders.size())
                      .arg(autoCleanupThreshold));
+
+        // 清理前主动检查一次每日工单表，避免使用过期缓存做优先级判断。
+        reloadWorkOrderTableIfChanged(false);
         
-        if (!autoCleanupEnabled) {
+        if (autoCleanupMode == 0) {
             LOG_DEBUG("自动清理功能未启用");
             return;
         }
@@ -419,37 +422,59 @@ void MainWindow::cleanupCompletedWorkOrders()
     try {
         QStringList completedOrders;
         
-        // 查找已完成的工单（已完成数量=已上传数量=总数）
+        // 查找可清理工单：必须 已完成==已上传；模式1 另需 已上传==总数；模式>1 另需 已完成>总数-模式
         for (auto it = workOrders.begin(); it != workOrders.end(); ++it) {
             QString orderNumber = it.key();
             WorkOrder* order = it.value();
-            
-            // 检查是否完全完成（已完成数量=已上传数量=总数）
-            if (order->completedCount == order->uploadedCount && 
-                order->uploadedCount == order->totalCount &&
-                order->totalCount > 0) {
+
+            if (dailyTablePriority == 1 && m_dailyTableOrders.contains(orderNumber)) {
+                LOG_DEBUG(QString("工单 %1 在每日表中且 DailyTablePriority=1，跳过自动清理")
+                             .arg(orderNumber));
+                continue;
+            }
+
+            if (order->completedCount != order->uploadedCount) {
+                LOG_DEBUG(QString("工单 %1 已完成与已上传不一致，跳过清理 (已完成: %2, 已上传: %3, 总数: %4)")
+                             .arg(orderNumber)
+                             .arg(order->completedCount)
+                             .arg(order->uploadedCount)
+                             .arg(order->totalCount));
+                continue;
+            }
+
+            if (order->totalCount <= 0) {
+                continue;
+            }
+
+            const bool strictFull = (autoCleanupMode == 1 && order->uploadedCount == order->totalCount);
+            const bool relaxedNear = (autoCleanupMode > 1
+                                      && order->completedCount > order->totalCount - autoCleanupMode);
+
+            if (strictFull || relaxedNear) {
                 completedOrders.append(orderNumber);
-                LOG_DEBUG(QString("发现完全完成工单: %1 (已完成: %2, 已上传: %3, 总数: %4)")
+                LOG_DEBUG(QString("发现可自动清理工单: %1 (已完成: %2, 已上传: %3, 总数: %4, 模式: %5)")
                              .arg(orderNumber)
                              .arg(order->completedCount)
                              .arg(order->uploadedCount)
-                             .arg(order->totalCount));
+                             .arg(order->totalCount)
+                             .arg(autoCleanupMode));
             } else {
-                LOG_DEBUG(QString("工单 %1 未完全完成，跳过清理 (已完成: %2, 已上传: %3, 总数: %4)")
+                LOG_DEBUG(QString("工单 %1 不满足当前自动清理条件 (已完成: %2, 已上传: %3, 总数: %4, 模式: %5)")
                              .arg(orderNumber)
                              .arg(order->completedCount)
                              .arg(order->uploadedCount)
-                             .arg(order->totalCount));
+                             .arg(order->totalCount)
+                             .arg(autoCleanupMode));
             }
         }
         
         if (completedOrders.isEmpty()) {
-            LOG_INFO("没有完全完成的工单需要清理");
-            addMessage("自动清理检查：没有完全完成的工单需要清理", Qt::blue);
+            LOG_INFO("没有符合当前策略的工单需要清理");
+            addMessage("自动清理检查：没有符合当前策略的工单需要清理", Qt::blue);
             return;
         }
         
-        LOG_INFO(QString("发现 %1 个完全完成的工单需要清理").arg(completedOrders.size()));
+        LOG_INFO(QString("发现 %1 个符合清理条件的工单").arg(completedOrders.size()));
         
         // 执行清理
         int cleanedCount = 0;
@@ -483,7 +508,7 @@ void MainWindow::cleanupCompletedWorkOrders()
         updateTable();
         
         // 显示清理结果
-        QString message = QString("自动清理完成：清理了 %1 个完全完成工单，当前工单数: %2")
+        QString message = QString("自动清理完成：清理了 %1 个工单，当前工单数: %2")
                              .arg(cleanedCount)
                              .arg(workOrders.size());
         addMessage(message, Qt::green);

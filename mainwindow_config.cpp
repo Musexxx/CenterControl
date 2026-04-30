@@ -9,6 +9,7 @@
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QSettings>
+#include <QMetaType>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -91,9 +92,24 @@ void MainWindow::loadConfig()
     autoUploadBatchInterval = settings.value("AutoUpload/BatchInterval", 2000).toInt();
     autoUploadTimerInterval = settings.value("AutoUpload/TimerInterval", 600000).toInt();
 
-    // 读取自动清理配置
-    autoCleanupEnabled = settings.value("AutoUpload/EnableAutoCleanup", false).toBool();
+    // 读取自动清理配置（整数：0 关闭，1 严格完成，>1 启用并放宽近完成清理）
+    {
+        const QVariant v = settings.value("AutoUpload/EnableAutoCleanup", 0);
+        if (v.typeId() == QMetaType::Bool) {
+            autoCleanupMode = v.toBool() ? 1 : 0;
+        } else {
+            autoCleanupMode = v.toInt();
+        }
+        if (autoCleanupMode < 0) {
+            autoCleanupMode = 0;
+        }
+    }
     autoCleanupThreshold = settings.value("AutoUpload/AutoCleanupThreshold", 1000).toInt();
+    dailyTablePriority = settings.value("WorkOrderSync/DailyTablePriority", 1).toInt();
+    workOrderTablePollIntervalMs = settings.value("WorkOrderSync/PollIntervalMs", 10000).toInt();
+    workOrderTableFilePath = settings.value("WorkOrderSync/TableFilePath", "").toString().trimmed();
+    workOrderTablePollIntervalMs = qMax(1000, workOrderTablePollIntervalMs);
+    dailyTablePriority = (dailyTablePriority == 0) ? 0 : 1;
 
     LOG_INFO(QString("自动上传配置 - 批量大小: %1, 最大重试: %2, 启用状态: %3, 定时遍历: %4秒")
                  .arg(autoUploadBatchSize)
@@ -101,9 +117,14 @@ void MainWindow::loadConfig()
                  .arg(autoUploadEnabled ? "启用" : "禁用")
                  .arg(autoUploadTimerInterval / 1000));
 
-    LOG_INFO(QString("自动清理配置 - 启用: %1, 阈值: %2")
-                 .arg(autoCleanupEnabled ? "是" : "否")
+    LOG_INFO(QString("自动清理配置 - 模式: %1 (0=关, 1=严格完成, >1=放宽近完成), 工单数阈值: %2")
+                 .arg(autoCleanupMode)
                  .arg(autoCleanupThreshold));
+
+    LOG_INFO(QString("工单表同步配置 - 文件: %1, 轮询间隔: %2 ms, DailyTablePriority: %3")
+                 .arg(workOrderTableFilePath.isEmpty() ? "(未配置)" : workOrderTableFilePath)
+                 .arg(workOrderTablePollIntervalMs)
+                 .arg(dailyTablePriority));
 
     LOG_INFO(QString("归档轮询间隔: %1 ms").arg(archivePollIntervalMs));
 

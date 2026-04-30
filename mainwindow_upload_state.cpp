@@ -241,7 +241,7 @@ void MainWindow::handleAutoUploadAlert(const QString& message)
             addMessage(QString("定时遍历上传完成，处理了 %1 个工单，跳过了 %2 个工单").arg(processedCount).arg(skippedCount), Qt::darkGreen);
             
             // 定时遍历结束后，检查是否需要自动清理
-            if (autoCleanupEnabled && workOrders.size() > autoCleanupThreshold) {
+            if (autoCleanupMode > 0 && workOrders.size() > autoCleanupThreshold) {
                 LOG_INFO("定时遍历完成，开始检查自动清理条件");
                 performAutoCleanup();
             }

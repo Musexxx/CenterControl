@@ -166,6 +166,16 @@ void MainWindow::onUpdateTotal()
                 
                 // 移动文件后，重新统计并更新所有计数
                 updateAllCountsForOrder(orderNumber);
+
+                // 同步自动上传管理器中的状态，避免仍使用旧总数或旧完成状态。
+                if (autoUploadManager) {
+                    autoUploadManager->setWorkOrderTotalCount(orderNumber, newTotal);
+                    autoUploadManager->setWorkOrderUploadedCount(orderNumber, workOrders[orderNumber]->uploadedCount);
+                    if (autoUploadEnabled) {
+                        autoUploadManager->checkAndUploadOrder(orderNumber);
+                        autoUploadManager->checkAndUploadOrderForTimer(orderNumber);
+                    }
+                }
             } else {
                 addMessage(QString("工单 %1 无法读取NUM.txt文件或文件内容无效").arg(orderNumber), Qt::red);
                 LOG_WARNING(QString("工单 %1 无法读取NUM.txt文件或文件内容无效").arg(orderNumber));

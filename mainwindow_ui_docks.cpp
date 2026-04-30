@@ -134,10 +134,134 @@ void MainWindow::setupSyncTimer()
         
         // 启动定时器
         syncTimer->start();
+        setupWorkOrderTableMonitor();
         
         LOG_INFO("定时同步功能已启动，间隔时间: 60秒");
         
     } catch (const std::exception& e) {
         LOG_ERROR(QString("设置定时同步功能时发生异常: %1").arg(e.what()));
     }
+}
+
+void MainWindow::setupWorkOrderTableMonitor()
+{
+    if (workOrderTableFilePath.isEmpty()) {
+        LOG_WARNING("未配置 WorkOrderSync/TableFilePath，跳过工单表同步监控");
+        return;
+    }
+
+    if (!m_workOrderTableWatcher) {
+        m_workOrderTableWatcher = new QFileSystemWatcher(this);
+        connect(m_workOrderTableWatcher, &QFileSystemWatcher::fileChanged,
+                this, [this](const QString &) { reloadWorkOrderTableIfChanged(true); });
+    }
+
+    const QFileInfo tableInfo(workOrderTableFilePath);
+    const QString canonicalPath = tableInfo.exists() ? tableInfo.canonicalFilePath() : QString();
+    const QString watchPath = canonicalPath.isEmpty() ? workOrderTableFilePath : canonicalPath;
+    if (!watchPath.isEmpty() && !m_workOrderTableWatcher->files().contains(watchPath)) {
+        m_workOrderTableWatcher->addPath(watchPath);
+    }
+
+    if (!m_workOrderTablePollTimer) {
+        m_workOrderTablePollTimer = new QTimer(this);
+        m_workOrderTablePollTimer->setInterval(workOrderTablePollIntervalMs);
+        connect(m_workOrderTablePollTimer, &QTimer::timeout,
+                this, [this]() { reloadWorkOrderTableIfChanged(false); });
+    }
+    m_workOrderTablePollTimer->start();
+
+    LOG_INFO(QString("工单表同步监控已启动: file=%1, poll=%2ms")
+                 .arg(workOrderTableFilePath)
+                 .arg(workOrderTablePollIntervalMs));
+
+    reloadWorkOrderTableIfChanged(true);
+}
+
+void MainWindow::reloadWorkOrderTableIfChanged(bool forceReload)
+{
+    if (workOrderTableFilePath.isEmpty()) {
+        return;
+    }
+
+    QFileInfo fileInfo(workOrderTableFilePath);
+    if (!fileInfo.exists() || !fileInfo.isFile()) {
+        if (forceReload) {
+            LOG_WARNING(QString("工单表文件不存在或不可访问: %1").arg(workOrderTableFilePath));
+        }
+        return;
+    }
+
+    const QDateTime modifiedUtc = fileInfo.lastModified().toUTC();
+    const qint64 fileSize = fileInfo.size();
+    if (!forceReload && modifiedUtc == m_workOrderTableLastModifiedUtc && fileSize == m_workOrderTableLastSize) {
+        return;
+    }
+
+    bool ok = false;
+    const QSet<QString> fileOrders = parseWorkOrderTableFile(&ok);
+    if (!ok) {
+        LOG_WARNING(QString("工单表读取失败，本次保持上一版缓存: %1").arg(workOrderTableFilePath));
+        return;
+    }
+
+    m_workOrderTableLastModifiedUtc = modifiedUtc;
+    m_workOrderTableLastSize = fileSize;
+    m_dailyTableOrders = fileOrders;
+
+    int importedCount = 0;
+    for (const QString &orderNumber : fileOrders) {
+        if (deletedWorkOrders.contains(orderNumber) || workOrders.contains(orderNumber)
+            || m_pendingWorkOrders.contains(orderNumber)) {
+            continue;
+        }
+        onNewWorkOrderReceived("TABLE", orderNumber);
+        importedCount++;
+    }
+
+    // 某些编辑器会以原子替换方式写文件，fileChanged 后需要重新加监听。
+    if (m_workOrderTableWatcher) {
+        const QString canonicalPath = fileInfo.canonicalFilePath();
+        const QString watchPath = canonicalPath.isEmpty() ? workOrderTableFilePath : canonicalPath;
+        if (!watchPath.isEmpty() && !m_workOrderTableWatcher->files().contains(watchPath)) {
+            m_workOrderTableWatcher->addPath(watchPath);
+        }
+    }
+
+    LOG_INFO(QString("工单表刷新完成: 总计%1, 新增导入%2, 优先级=%3")
+                 .arg(fileOrders.size())
+                 .arg(importedCount)
+                 .arg(dailyTablePriority));
+}
+
+QSet<QString> MainWindow::parseWorkOrderTableFile(bool *ok) const
+{
+    QSet<QString> orders;
+    QFile file(workOrderTableFilePath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (ok) {
+            *ok = false;
+        }
+        return orders;
+    }
+
+    QTextStream in(&file);
+    while (!in.atEnd()) {
+        const QString raw = in.readLine().trimmed();
+        if (raw.isEmpty()) {
+            continue;
+        }
+
+        QString orderNumber = raw;
+        if (orderNumber.startsWith('#') || orderNumber.startsWith(';')) {
+            continue;
+        }
+        orderNumber = orderNumber.simplified();
+        orders.insert(orderNumber);
+    }
+
+    if (ok) {
+        *ok = true;
+    }
+    return orders;
 }

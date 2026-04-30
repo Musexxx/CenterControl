@@ -15,7 +15,7 @@ MainWindow::MainWindow(QWidget *parent)
     , messagesDock(nullptr)
     , messagesList(nullptr)
     , syncTimer(nullptr)
-    , autoCleanupEnabled(false)
+    , autoCleanupMode(0)
     , autoCleanupThreshold(1000)
 {
     try {
