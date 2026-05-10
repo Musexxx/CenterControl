@@ -102,6 +102,8 @@ void MainWindow::syncAllWorkOrderCounts()
             LOG_INFO("定期同步完成，无变化");
         }
 
+        saveWorkOrders();
+
     } catch (const std::exception& e) {
         LOG_ERROR(QString("定期同步工单计数时发生异常: %1").arg(e.what()));
     }

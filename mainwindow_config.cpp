@@ -315,6 +315,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
 // 加载上次的工单信息
 void MainWindow::loadPreviousWorkOrders()
 {
+    if (m_cliSkipWorkOrderLoad) {
+        return;
+    }
+
     QFile file(getWorkOrdersFilePath());
     if (!file.exists()) {
         return;
@@ -335,50 +339,65 @@ void MainWindow::loadPreviousWorkOrders()
         return;
     }
 
-    QMessageBox::StandardButton reply = QMessageBox::question(
-        this,
-        "加载工单",
-        QString("检测到上次保存的 %1 个工单信息，是否加载？").arg(doc.array().size()),
-        QMessageBox::Yes | QMessageBox::No
-        );
+    QStringList selectedOrders;
+    bool shouldLoad = false;
 
-    if (reply == QMessageBox::Yes) {
-        WorkOrderSelectionDialog dlg(doc.array(), this);
-        if (dlg.exec() == QDialog::Accepted) {
-            QStringList selectedOrders = dlg.getSelectedOrders();
-
-            // 使用QTimer延迟处理工单加载
-            QTimer::singleShot(0, this, [this, selectedOrders, doc]() {
-                try {
-                    int processedCount = 0;
-                    for (const QString& orderNumber : selectedOrders) {
-                        // 使用QTimer错开每个工单的处理时间
-                        QTimer::singleShot(processedCount * 500, this, [this, orderNumber, doc]() {
-                            try {
-                                loadSingleWorkOrder(orderNumber, doc);
-                            } catch (const std::exception& e) {
-                                LOG_ERROR(QString("加载工单 %1 时发生错误: %2")
-                                              .arg(orderNumber).arg(e.what()));
-                                addMessage(QString("工单 %1 加载失败: %2")
-                                               .arg(orderNumber).arg(e.what()), Qt::red);
-                            }
-                        });
-                        processedCount++;
-                    }
-
-                    // 所有工单处理完成后更新界面
-                    QTimer::singleShot(processedCount * 500 + 100, this, [this]() {
-                        checkArchivePollerStatus();
-                        updateTable();
-                        addMessage("所有工单加载完成", Qt::darkGreen);
-                    });
-
-                } catch (const std::exception& e) {
-                    LOG_ERROR(QString("加载工单时发生错误: %1").arg(e.what()));
-                    addMessage(QString("加载工单失败: %1").arg(e.what()), Qt::red);
-                }
-            });
+    if (m_cliAutoLoadWorkOrders) {
+        shouldLoad = true;
+        for (const QJsonValue& value : doc.array()) {
+            const QString orderNumber = value.toObject().value(QStringLiteral("orderNumber")).toString();
+            if (!orderNumber.isEmpty()) {
+                selectedOrders.append(orderNumber);
+            }
         }
+        LOG_INFO(QString("命令行自动加载：共 %1 笔工单").arg(selectedOrders.size()));
+    } else {
+        QMessageBox::StandardButton reply = QMessageBox::question(
+            this,
+            "加载工单",
+            QString("检测到上次保存的 %1 个工单信息，是否加载？").arg(doc.array().size()),
+            QMessageBox::Yes | QMessageBox::No
+            );
+
+        if (reply == QMessageBox::Yes) {
+            WorkOrderSelectionDialog dlg(doc.array(), this);
+            if (dlg.exec() == QDialog::Accepted) {
+                selectedOrders = dlg.getSelectedOrders();
+                shouldLoad = true;
+            }
+        }
+    }
+
+    if (shouldLoad && !selectedOrders.isEmpty()) {
+        // 使用QTimer延迟处理工单加载（与手动「全选并接受」相同）
+        QTimer::singleShot(0, this, [this, selectedOrders, doc]() {
+            try {
+                int processedCount = 0;
+                for (const QString& orderNumber : selectedOrders) {
+                    QTimer::singleShot(processedCount * 500, this, [this, orderNumber, doc]() {
+                        try {
+                            loadSingleWorkOrder(orderNumber, doc);
+                        } catch (const std::exception& e) {
+                            LOG_ERROR(QString("加载工单 %1 时发生错误: %2")
+                                          .arg(orderNumber).arg(e.what()));
+                            addMessage(QString("工单 %1 加载失败: %2")
+                                           .arg(orderNumber).arg(e.what()), Qt::red);
+                        }
+                    });
+                    processedCount++;
+                }
+
+                QTimer::singleShot(processedCount * 500 + 100, this, [this]() {
+                    checkArchivePollerStatus();
+                    updateTable();
+                    addMessage("所有工单加载完成", Qt::darkGreen);
+                });
+
+            } catch (const std::exception& e) {
+                LOG_ERROR(QString("加载工单时发生错误: %1").arg(e.what()));
+                addMessage(QString("加载工单失败: %1").arg(e.what()), Qt::red);
+            }
+        });
     }
 
     // 无论是否加载，都删除保存文件

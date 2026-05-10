@@ -179,6 +179,10 @@ private:
     void setupMessagesDock();
     void addMessage(const QString &message, const QColor &color = Qt::black);
     bool isExiting = false;
+    /** 命令行 --autoload：跳过加载确认与勾选，自动载入 workorders.json 中全部工单 */
+    bool m_cliAutoLoadWorkOrders = false;
+    /** 命令行 --noload：不加载、不提示 workorders.json，保留该文件 */
+    bool m_cliSkipWorkOrderLoad = false;
 };
 
 #endif

@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "workorderselectiondialog.h"
 #include <QApplication>
+#include <QCoreApplication>
 #include <QMessageBox>
 #include <QTimer>
 #include <exception>
@@ -19,8 +20,23 @@ MainWindow::MainWindow(QWidget *parent)
     , autoCleanupThreshold(1000)
 {
     try {
+        const QStringList cliArgs = QCoreApplication::arguments();
+        m_cliSkipWorkOrderLoad = cliArgs.contains(QStringLiteral("--noload"));
+        m_cliAutoLoadWorkOrders = cliArgs.contains(QStringLiteral("--autoload"));
+        if (m_cliSkipWorkOrderLoad && m_cliAutoLoadWorkOrders) {
+            m_cliAutoLoadWorkOrders = false;
+        }
+
         initLogger();
         LOG_INFO("中控程序启动");
+        if (m_cliSkipWorkOrderLoad) {
+            LOG_INFO("命令行参数 --noload：本次启动不加载 workorders.json（文件保留）");
+            if (cliArgs.contains(QStringLiteral("--autoload"))) {
+                LOG_WARNING("同时指定 --autoload 与 --noload，已按不加载处理");
+            }
+        } else if (m_cliAutoLoadWorkOrders) {
+            LOG_INFO("命令行参数 --autoload：将自动加载上次保存的全部工单（等同手动选择全部并确认）");
+        }
 
         loadConfig();
 

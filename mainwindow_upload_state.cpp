@@ -245,7 +245,9 @@ void MainWindow::handleAutoUploadAlert(const QString& message)
                 LOG_INFO("定时遍历完成，开始检查自动清理条件");
                 performAutoCleanup();
             }
-            
+
+            saveWorkOrders();
+
         } else {
             // 其他报警消息
             LOG_WARNING(QString("自动上传报警: %1").arg(message));
